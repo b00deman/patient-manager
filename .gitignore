@@ -21,11 +21,16 @@ dist/
 *.bak-*
 backups/
 
+# ---- Local test artifacts ----
+test_receipts/
+
 # ---- Patient data (never commit medical records) ----
 patients.json
 users.json
 settings.json
 lab_requests.json
+receipts.json
+receipts/
 
 # ---- Pharmacy data (encrypted business data: never commit) ----
 pharmacy/data/
