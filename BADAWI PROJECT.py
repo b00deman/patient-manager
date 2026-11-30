@@ -13,7 +13,7 @@ Features:
   - Dark / Light theme
   - Last used language, theme and last edit are persisted
   - Login + role based permissions (view / add / edit / delete / print)
-  - Seed data embedded -> works on a brand-new machine with zero setup
+  - Encryption key kept in secret.key (never committed); first run creates it
 
 التشغيل / Usage:
   python "BADAWI PROJECT.py"                       # تشغيل عادي
@@ -21,8 +21,8 @@ Features:
   python "BADAWI PROJECT.py" --datadir "D:/PM"     # مجلد بيانات مخصص
   python "BADAWI PROJECT.py" --no-browser          # بدون فتح المتصفح
 
-بيانات الدخول الافتراضية: badawi / Badawi@2026
-Default login: badawi / Badawi@2026
+أول تشغيل: كلمة مرور مؤقتة للمستخدم badawi تظهر في النافذة وفي BADAWI PROJECT.log
+First run: a one-time password for user badawi is shown in the console and the log.
 """
 import base64
 import hashlib
@@ -160,7 +160,6 @@ BACKUP_DIR = os.path.join(APP_DIR, "backups")
 SESSIONS = {}
 
 DEFAULT_ADMIN_USER = "badawi"
-DEFAULT_ADMIN_PASS = "Badawi@2026"
 
 PERMS = ["view", "add", "edit", "delete", "print", "lab"]
 
@@ -170,11 +169,7 @@ DATA_STATUS = {"warning": ""}
 #  بيانات Seed مدمجة داخل الملف (تعمل على جهاز جديد من أول تشغيل)
 # ------------------------------------------------------------------
 
-_SEED_FILES = {
-    "patients.json": "ew0KICAiX2Zvcm1hdCI6ICJQTTEiLA0KICAiX25vdGUiOiAi2KjZitin2YbYp9iqINmF2LTZgdmR2LHYqSAtINmE2Kcg2KrZj9i52K/ZkdmEINmK2K/ZiNmK2KfZiyAvIGVuY3J5cHRlZCAtIGRvIG5vdCBlZGl0IiwNCiAgInNhbHQiOiAiOGZmMjFiNjg1ZjQ1NWYyMWVlMmQ0ZDM2ODFmYmFhYjMiLA0KICAibm9uY2UiOiAiMmM2N2I1ZjA1OThlMzgwZTAxNjQ4NGI2ODFiOThlNTkiLA0KICAidGFnIjogIjczMjUzOWM5YWM0ZDNmZWZiMzgwNWUxMzE5N2JjMWY3NTkyMmEyNmNmMzRhNDY0ZTcyN2I3NThmOGZlYTJiOWUiLA0KICAiZGF0YSI6ICI0SzBmbGp0cmJnTVRlaDNtL3pPeVl0RHh4NUJUY0VuejNlV2R3S0o3M09ZZnh6YlhZbWtLeEZQQ1AwYm1ZYSsybjYzN1ZDM05LWjJEaW82RjZQY1pSUncrMDRlME9nak4rcmVQQmRDQWFqbWtiQW04emhWdzdVbk9uMm9pMy9rQUpHNVV0enlpbmc5UGhuenZxbUdidUhsK2dDV2pLWmpXaUM1OHh5ZFVpTVJVcGVQMG1ka01OeUlhNWxxWnMwSmpLSFJIUEhtUlFyYVdoUE1lUVVoSzJuOFJISitUUEVjSzRkbXhOK3pDdjhTOEhFa0xpclVRSVlpWSt1YnhCZ3ovd3dVcnAzUXJPVXYvUXNVazhSTzdzRWcyNmxHcDlpcGJiVDdyRzVDZFRXRnRiWEVUK1NNOHYxR3E2OUYxTWFIMGVGM2kzNW9hTUIweFd6MHMwZ3NwZmo4Yk5YRVBEWEJPaDN0RFA1bnk1SUQ5bjBveUZoaEhYZU9OZUNPdHpDKzVDVHlLVUZQSWVFeTJkM2p5TEdackVoTGF6aWdDMXZDRjI5Ym9JdkRCZHQ5NExiMFVBL3owOFlNNHZHYTRUMnhGRXJSQWs1bkVEMmduYnhVRGp2dmxvVm0yakVCdUUvQmt3YzY2K1I1OUhqL2Y2UEdocVFYaXBjSjN5Ly9KelMvdzhKdi9LaTdRIg0KfQ==",
-    "users.json": "ew0KICAiX2Zvcm1hdCI6ICJQTTEiLA0KICAiX25vdGUiOiAi2KjZitin2YbYp9iqINmF2LTZgdmR2LHYqSAtINmE2Kcg2KrZj9i52K/ZkdmEINmK2K/ZiNmK2KfZiyAvIGVuY3J5cHRlZCAtIGRvIG5vdCBlZGl0IiwNCiAgInNhbHQiOiAiNWY4OGY0MTA4ZTA3MjRjMDhlZmEwNTUwNWRhNjk5YzgiLA0KICAibm9uY2UiOiAiY2Q2NDg2OWRmYzgxMGNlM2E0N2Q4ODcyZThhNjI5NjYiLA0KICAidGFnIjogImQ3NGE4YjIzZWQ1OTkzMmRhMWFhYWI2ZDY5ODJiMmQ0M2E2ZTQyNzYzZGM4ODIxYWZmNWY1MDdhZWJjYmZmYmUiLA0KICAiZGF0YSI6ICI2dGZVdW9XTDVSYmI1Vm14N3ViV2hvcERTbnFnTlJ5T0E2Vk9ZUVEzU1J3ZmF5YnJkS1ZGSElDMXRWdVR3UjhBVzR6MjBuU28yTzNEdjNqMGJNczdJWVNvTUYrU01xWDNvdnhFSkxWQzZaSkZ1U2lSZ2d0RVFqckZNWkZEKytPNEhYZElab2VNUVJiWkJONUp3VkUydkpCcTBJdWd4VjYzNEhQUHJFZ0VEOUdSNmtzN3g0TXErYUprMUkxYkpMeUhDOW9XTlBOellmNmxadmVUWjlOcDF4UzB5SXlGMm0vNDlyRXA3ajdWSWlnOS82YXRkZjM0cm9XQ1lsWndrUnNiTXdDemNlclhDN1ZibUdhWms2OTlPMk9JN3Y3ZEh4RDhzaVhmTEFZaEN0SlJ6bUNLdW1mLzI0NEQwTm5CeGpGZk9OYWdQOFVsWEJCbDc3di9USi9vcWltaVdVeHdMaE5ROFAxWmlhVmRGSlVzdldyWmUzVEMxeElyMjhmTjUzZ1N2QUVUWTNwZGZkQ2VTTTFtZWJYQTJRPT0iDQp9",
-    "settings.json": "ewogICJsYW5nIjogImFyIiwKICAidGhlbWUiOiAiZGFyayIsCiAgImxhc3RfZWRpdCI6ICIiCn0=",
-}
+_SEED_FILES = {}   # no embedded data: a new install starts empty
 
 
 def seed_data_files():
@@ -199,7 +194,16 @@ def seed_data_files():
 #  التشفير  /  Encryption (stdlib only, encrypt-then-MAC)
 # ------------------------------------------------------------------
 
-_SECRET = "kha1ri-h0sp1tal-2026-store-key-9f3c1a7b5d2e8460b9c4f1a8e7d3b605"
+# ------------------------------------------------------------------
+#  مفتاح التشفير  /  Encryption key
+#  المفتاح الحقيقي محفوظ في ملف secret.key بجانب البيانات، ولا يُرفع إلى GitHub.
+#  The real key lives in secret.key next to the data and is never committed.
+#  المفتاح القديم كان مكتوباً داخل الكود ومنشوراً، لذلك يُستخدم فقط لقراءة الملفات
+#  القديمة مرة واحدة، ثم يُعاد تشفيرها فوراً بالمفتاح الجديد.
+# ------------------------------------------------------------------
+_LEGACY_SECRET = "kha1ri-h0sp1tal-2026-store-key-9f3c1a7b5d2e8460b9c4f1a8e7d3b605"
+KEY_FILE = os.path.join(APP_DIR, "secret.key")
+_SECRET = None
 _FORMAT = "PM1"
 _KEYS_CACHE = {}
 
@@ -208,15 +212,21 @@ class TamperError(Exception):
     pass
 
 
-def _keys(salt):
-    """مفتاح تشفير 32 بايت + مفتاح تحقق 32 بايت مشتقين من salt"""
-    cached = _KEYS_CACHE.get(salt)
+def _keys(salt, secret=None):
+    """مفتاح تشفير 32 بايت + مفتاح تحقق 32 بايت مشتقين من المفتاح + salt"""
+    secret = secret or _SECRET
+    if not secret:
+        raise TamperError("encryption key not loaded")
+    ck = (secret, salt)
+    cached = _KEYS_CACHE.get(ck)
     if cached:
         return cached
-    dk = hashlib.pbkdf2_hmac("sha256", _SECRET.encode("utf-8"), salt, 120000, 64)
+    dk = hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), salt, 120000, 64)
     pair = (dk[:32], dk[32:])
-    _KEYS_CACHE[salt] = pair
+    _KEYS_CACHE[ck] = pair
     return pair
+
+
 
 
 def _xor_stream(data, key, nonce):
@@ -253,7 +263,7 @@ def encrypt_store(obj):
     }
 
 
-def decrypt_store(env):
+def _parse_envelope(env):
     if not isinstance(env, dict) or env.get("_format") != _FORMAT:
         raise TamperError("unknown format")
     try:
@@ -263,15 +273,101 @@ def decrypt_store(env):
         ct = base64.b64decode(env["data"])
     except Exception:
         raise TamperError("bad envelope")
-    ek, mk = _keys(salt)
+    return salt, nonce, tag, ct
+
+
+def _tag_ok(salt, nonce, tag, ct, secret):
+    _, mk = _keys(salt, secret)
     expect = hmac.new(mk, _FORMAT.encode() + salt + nonce + ct, hashlib.sha256).digest()
-    if not hmac.compare_digest(expect, tag):
-        raise TamperError("integrity check failed")
-    plain = _xor_stream(ct, ek, nonce)
+    return hmac.compare_digest(expect, tag)
+
+
+def decrypt_store(env):
+    salt, nonce, tag, ct = _parse_envelope(env)
+    for secret in (_SECRET, _LEGACY_SECRET):
+        if secret and _tag_ok(salt, nonce, tag, ct, secret):
+            ek, _ = _keys(salt, secret)
+            plain = _xor_stream(ct, ek, nonce)
+            try:
+                return json.loads(plain.decode("utf-8"))
+            except Exception:
+                raise TamperError("bad payload")
+    raise TamperError("integrity check failed")
+
+
+def _envelope_key(path):
+    """'new' | 'legacy' | 'unknown' (wrong key or tampered) | None (not an encrypted file)"""
     try:
-        return json.loads(plain.decode("utf-8"))
+        with open(path, "r", encoding="utf-8") as f:
+            env = json.load(f)
+        salt, nonce, tag, ct = _parse_envelope(env)
     except Exception:
-        raise TamperError("bad payload")
+        return None
+    if _SECRET and _tag_ok(salt, nonce, tag, ct, _SECRET):
+        return "new"
+    if _tag_ok(salt, nonce, tag, ct, _LEGACY_SECRET):
+        return "legacy"
+    return "unknown"
+
+
+def init_secret_key():
+    """
+    يحمّل المفتاح من secret.key، أو ينشئ مفتاحاً جديداً في أول تشغيل،
+    ثم يعيد تشفير أي ملف قديم مشفّر بالمفتاح المنشور.
+    Returns the list of converted file names.
+    """
+    global _SECRET
+    files = [p for p in _encrypted_files() if os.path.exists(p)]
+    if os.path.exists(KEY_FILE):
+        with open(KEY_FILE, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise SystemExit("secret.key is damaged: " + KEY_FILE)
+        _SECRET = key
+        kinds = [_envelope_key(p) for p in files]
+        kinds = [k for k in kinds if k is not None]
+        if kinds and all(k == "unknown" for k in kinds):
+            raise SystemExit(
+                "\n  secret.key does not match the data files in:\n  " + APP_DIR +
+                "\n  Copy the correct secret.key from the old computer.\n"
+                "  ملف secret.key لا يطابق ملفات البيانات. انسخ الملف الصحيح من الجهاز القديم.\n")
+    else:
+        unknown = [os.path.basename(p) for p in files if _envelope_key(p) == "unknown"]
+        if unknown:
+            raise SystemExit(
+                "\n  secret.key is missing, so these files cannot be opened:\n  " + ", ".join(unknown) +
+                "\n  Copy secret.key from the old computer next to the data, then start again.\n"
+                "  ملف secret.key مفقود. انسخه من الجهاز القديم بجانب ملفات البيانات ثم شغّل البرنامج.\n")
+        _SECRET = secrets.token_hex(32)
+        _atomic_write(KEY_FILE, _SECRET + "\n")
+    converted = []
+    for p in files:
+        if _envelope_key(p) != "legacy":
+            continue
+        with open(p, "r", encoding="utf-8") as f:
+            data = decrypt_store(json.load(f))
+        st = os.stat(p)
+        _atomic_write(p, json.dumps(encrypt_store(data), ensure_ascii=False, indent=2))
+        try:
+            os.utime(p, (st.st_atime, st.st_mtime))
+        except OSError:
+            pass
+        converted.append(os.path.basename(p))
+    return converted
+
+
+def _new_first_password():
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(10))
+
+
+def _encrypted_files():
+    out = [DATA_FILE, USERS_FILE, os.path.join(APP_DIR, "receipts.json")]
+    try:
+        out += [os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR) if f.endswith(".pmbak")]
+    except OSError:
+        pass
+    return out
 
 
 def _atomic_write(path, text):
@@ -576,18 +672,21 @@ def find_user(username):
 
 
 def ensure_admin():
+    """أول تشغيل فقط: ينشئ المدير بكلمة مرور مؤقتة عشوائية ويرجعها"""
     if os.path.exists(USERS_FILE):
-        return
+        return None
+    first_pass = _new_first_password()
     users = [{
         "username": DEFAULT_ADMIN_USER,
         "name": "بدوي",
-        "password": hash_password(DEFAULT_ADMIN_PASS),
+        "password": hash_password(first_pass),
         "role": "admin",
         "perms": {p: True for p in PERMS},
         "active": True,
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }]
     save_users(users)
+    return first_pass
 
 
 def public_user(u):
@@ -4272,8 +4371,9 @@ def main():
             webbrowser.open(f"http://localhost:{PORT}")
         return 0
 
+    converted = init_secret_key()
     seeded = seed_data_files()
-    ensure_admin()
+    first_pass = ensure_admin()
 
     # نسخة احتياطية عند بدء التشغيل (مرة واحدة في اليوم)
     try:
@@ -4293,7 +4393,11 @@ def main():
     ]
     if seeded:
         banner.append("    Seeded : %s" % ", ".join(seeded))
-    banner.append("    Login  : badawi  /  Badawi@2026")
+    if converted:
+        banner.append("    Key    : data re-encrypted with the new secret.key (%d files)" % len(converted))
+    if first_pass:
+        banner.append("    FIRST LOGIN  user: badawi   password: %s" % first_pass)
+        banner.append("    Change this password after you log in.")
     banner.append("  " + "<>*" * 18 + "<>")
 
     if sys.stdout is not None:

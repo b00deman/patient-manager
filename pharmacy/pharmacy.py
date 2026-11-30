@@ -60,7 +60,6 @@ SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 PORT_DEFAULT = 17761
 APP_TAG = "badawi-pharmacy"
 DEFAULT_ADMIN_USER = "badawi"
-DEFAULT_ADMIN_PASS = "Badawi@2026"
 
 # الصلاحيات التي يستطيع المدير منحها للمستخدمين
 PERMS = ["sell", "stock", "reports", "print"]
@@ -71,8 +70,16 @@ SESSIONS = {}                      # token -> (username, expiry epoch)
 DATA_STATUS = {"warning": ""}      # "" | "restored" | "audit_broken" | "tampered"
 STORE_LOCK = threading.RLock()
 
-# نطاق المفتاح داخل الكود (نفس أسلوب نظام المستشفى) + HMAC يكشف أي تعديل يدوي
-_SECRET = "badawi-pharmacy-2026-at-rest-key-7d2f9c41e8b65a03f"
+# ------------------------------------------------------------------
+#  مفتاح التشفير  /  Encryption key
+#  المفتاح الحقيقي محفوظ في ملف secret.key بجانب البيانات، ولا يُرفع إلى GitHub.
+#  The real key lives in secret.key next to the data and is never committed.
+#  المفتاح القديم كان مكتوباً داخل الكود ومنشوراً، لذلك يُستخدم فقط لقراءة الملفات
+#  القديمة مرة واحدة، ثم يُعاد تشفيرها فوراً بالمفتاح الجديد.
+# ------------------------------------------------------------------
+_LEGACY_SECRET = "badawi-pharmacy-2026-at-rest-key-7d2f9c41e8b65a03f"
+KEY_FILE = os.path.join(DATA_DIR, "secret.key")
+_SECRET = None
 _FORMAT = "PH1"
 _KEYS_CACHE = {}
 
@@ -81,18 +88,25 @@ class TamperError(Exception):
     pass
 
 
+def _keys(salt, secret=None):
+    """مفتاح تشفير 32 بايت + مفتاح تحقق 32 بايت مشتقين من المفتاح + salt"""
+    secret = secret or _SECRET
+    if not secret:
+        raise TamperError("encryption key not loaded")
+    ck = (secret, salt)
+    cached = _KEYS_CACHE.get(ck)
+    if cached:
+        return cached
+    dk = hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), salt, 120000, 64)
+    pair = (dk[:32], dk[32:])
+    _KEYS_CACHE[ck] = pair
+    return pair
+
+
 # ------------------------------------------------------------------
 #  التشفير  /  encrypt-then-MAC (stdlib only)
 # ------------------------------------------------------------------
 
-def _keys(salt):
-    cached = _KEYS_CACHE.get(salt)
-    if cached:
-        return cached
-    dk = hashlib.pbkdf2_hmac("sha256", _SECRET.encode("utf-8"), salt, 120000, 64)
-    pair = (dk[:32], dk[32:])
-    _KEYS_CACHE[salt] = pair
-    return pair
 
 
 def _xor_stream(data, key, nonce):
@@ -126,7 +140,7 @@ def encrypt_store(obj):
     }
 
 
-def decrypt_store(env):
+def _parse_envelope(env):
     if not isinstance(env, dict) or env.get("_format") != _FORMAT:
         raise TamperError("unknown format")
     try:
@@ -136,15 +150,101 @@ def decrypt_store(env):
         ct = base64.b64decode(env["data"])
     except Exception:
         raise TamperError("bad envelope")
-    ek, mk = _keys(salt)
+    return salt, nonce, tag, ct
+
+
+def _tag_ok(salt, nonce, tag, ct, secret):
+    _, mk = _keys(salt, secret)
     expect = hmac.new(mk, _FORMAT.encode() + salt + nonce + ct, hashlib.sha256).digest()
-    if not hmac.compare_digest(expect, tag):
-        raise TamperError("integrity check failed")
-    plain = _xor_stream(ct, ek, nonce)
+    return hmac.compare_digest(expect, tag)
+
+
+def decrypt_store(env):
+    salt, nonce, tag, ct = _parse_envelope(env)
+    for secret in (_SECRET, _LEGACY_SECRET):
+        if secret and _tag_ok(salt, nonce, tag, ct, secret):
+            ek, _ = _keys(salt, secret)
+            plain = _xor_stream(ct, ek, nonce)
+            try:
+                return json.loads(plain.decode("utf-8"))
+            except Exception:
+                raise TamperError("bad payload")
+    raise TamperError("integrity check failed")
+
+
+def _envelope_key(path):
+    """'new' | 'legacy' | 'unknown' (wrong key or tampered) | None (not an encrypted file)"""
     try:
-        return json.loads(plain.decode("utf-8"))
+        with open(path, "r", encoding="utf-8") as f:
+            env = json.load(f)
+        salt, nonce, tag, ct = _parse_envelope(env)
     except Exception:
-        raise TamperError("bad payload")
+        return None
+    if _SECRET and _tag_ok(salt, nonce, tag, ct, _SECRET):
+        return "new"
+    if _tag_ok(salt, nonce, tag, ct, _LEGACY_SECRET):
+        return "legacy"
+    return "unknown"
+
+
+def init_secret_key():
+    """
+    يحمّل المفتاح من secret.key، أو ينشئ مفتاحاً جديداً في أول تشغيل،
+    ثم يعيد تشفير أي ملف قديم مشفّر بالمفتاح المنشور.
+    Returns the list of converted file names.
+    """
+    global _SECRET
+    files = [p for p in _encrypted_files() if os.path.exists(p)]
+    if os.path.exists(KEY_FILE):
+        with open(KEY_FILE, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise SystemExit("secret.key is damaged: " + KEY_FILE)
+        _SECRET = key
+        kinds = [_envelope_key(p) for p in files]
+        kinds = [k for k in kinds if k is not None]
+        if kinds and all(k == "unknown" for k in kinds):
+            raise SystemExit(
+                "\n  secret.key does not match the data files in:\n  " + DATA_DIR +
+                "\n  Copy the correct secret.key from the old computer.\n"
+                "  ملف secret.key لا يطابق ملفات البيانات. انسخ الملف الصحيح من الجهاز القديم.\n")
+    else:
+        unknown = [os.path.basename(p) for p in files if _envelope_key(p) == "unknown"]
+        if unknown:
+            raise SystemExit(
+                "\n  secret.key is missing, so these files cannot be opened:\n  " + ", ".join(unknown) +
+                "\n  Copy secret.key from the old computer next to the data, then start again.\n"
+                "  ملف secret.key مفقود. انسخه من الجهاز القديم بجانب ملفات البيانات ثم شغّل البرنامج.\n")
+        _SECRET = secrets.token_hex(32)
+        _atomic_write(KEY_FILE, _SECRET + "\n")
+    converted = []
+    for p in files:
+        if _envelope_key(p) != "legacy":
+            continue
+        with open(p, "r", encoding="utf-8") as f:
+            data = decrypt_store(json.load(f))
+        st = os.stat(p)
+        _atomic_write(p, json.dumps(encrypt_store(data), ensure_ascii=False, indent=2))
+        try:
+            os.utime(p, (st.st_atime, st.st_mtime))
+        except OSError:
+            pass
+        converted.append(os.path.basename(p))
+    return converted
+
+
+def _new_first_password():
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(10))
+
+
+def _encrypted_files():
+    out = [STORE_FILE, USERS_FILE]
+    try:
+        out += [os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR) if f.endswith(".phbak")]
+    except OSError:
+        pass
+    return out
 
 
 def _atomic_write(path, text):
@@ -337,13 +437,16 @@ def save_users(users):
 
 
 def ensure_admin():
+    """أول تشغيل فقط: ينشئ المدير بكلمة مرور مؤقتة عشوائية ويرجعها"""
     if os.path.exists(USERS_FILE):
-        return
+        return None
+    first_pass = _new_first_password()
     save_users([{
         "username": DEFAULT_ADMIN_USER, "name": "مدير النظام",
-        "password": hash_password(DEFAULT_ADMIN_PASS), "role": "admin",
+        "password": hash_password(first_pass), "role": "admin",
         "perms": {p: True for p in PERMS}, "active": True, "created": now_str(),
     }])
+    return first_pass
 
 
 def find_user(username):
@@ -1146,7 +1249,8 @@ def main():
             i += 1
 
     os.makedirs(DATA_DIR, exist_ok=True)
-    ensure_admin()
+    converted = init_secret_key()
+    first_pass = ensure_admin()
 
     port = opts["port"]
     for _ in range(12):
@@ -1159,6 +1263,11 @@ def main():
     print("  صيدلية الشيخ برير الشيخ الصديق")
     print("  " + url)
     print("  البيانات مشفّرة في: " + DATA_DIR)
+    if converted:
+        print("  تمت إعادة التشفير بالمفتاح الجديد: %d ملف" % len(converted))
+    if first_pass:
+        print("  أول دخول / FIRST LOGIN   user: badawi   password: " + first_pass)
+        print("  غيّر كلمة المرور بعد الدخول / change it after you log in")
     print("=" * 60)
     if not opts["no_browser"]:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

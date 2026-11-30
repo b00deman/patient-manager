@@ -23,6 +23,11 @@ backups/
 
 # ---- Local test artifacts ----
 test_receipts/
+BADAWI-BACKUP/
+
+# ---- Encryption keys (NEVER commit: they unlock all the data) ----
+secret.key
+*.key
 
 # ---- Patient data (never commit medical records) ----
 patients.json
